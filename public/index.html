@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FixOnce — never solve it twice</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<header>
+  <h1>FixOnce</h1>
+  <p>Three support agents, one shared memory. The second time an issue arrives, the fix is already known.</p>
+  <p id="context-kind" class="badge"></p>
+</header>
+
+<section class="controls">
+  <button id="next">Process next ticket</button>
+  <button id="approve" disabled>Approve fix &amp; remember</button>
+  <button id="reject" disabled>Reject</button>
+  <button id="run-all">Run full 60-ticket benchmark</button>
+  <button id="reset">Reset</button>
+  <span id="queue"></span>
+</section>
+
+<section id="metrics" class="card" hidden>
+  <h2>Benchmark: first-time vs repeat</h2>
+  <div id="metrics-body"></div>
+</section>
+
+<main>
+  <section class="card">
+    <h2>Pending decision</h2>
+    <div id="pending"><p class="muted">No ticket processed yet. Click “Process next ticket”.</p></div>
+  </section>
+  <section class="card">
+    <h2>Decision traces</h2>
+    <div id="traces"></div>
+  </section>
+  <section class="card">
+    <h2>Context usage (free-tier budget)</h2>
+    <pre id="usage"></pre>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
