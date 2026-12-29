@@ -1,0 +1,4 @@
+node_modules/
+.env
+results/live-checkpoint.json
+results/live-benchmark.log
