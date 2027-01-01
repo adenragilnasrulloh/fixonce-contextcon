@@ -129,7 +129,8 @@ export class MekoContextAdapter {
       agent_id: agentId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
     });
-    return { id: raw.id || raw.memory_id, raw };
+    // Verified live 2026-12-30: id arrives at results[0].id.
+    return { id: raw.id || raw.memory_id || raw.results?.[0]?.id, raw };
   }
 
   async memoryPromote(memoryIds, { agentId = 'fixonce' } = {}) {
@@ -150,7 +151,11 @@ export class MekoContextAdapter {
     return Array.isArray(raw) ? raw : raw.results || [];
   }
 
-  /** Presigned-upload flow per docs: request URL, POST exact bytes, poll status. */
+  /**
+   * Presigned-upload flow, verified live 2026-12-30: the grant is an S3
+   * presigned POST — multipart/form-data with every grant field first and
+   * the `file` part last. A raw-body POST fails with HTTP 412.
+   */
   async knowledgeUpload({ title, body }) {
     const bytes = Buffer.from(body, 'utf8');
     const filename = `${title.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.md`;
@@ -163,7 +168,12 @@ export class MekoContextAdapter {
     if (grant.already_uploaded) return { id: grant.key, state: 'completed' };
     const uploadUrl = grant.upload_url || grant.url;
     if (!uploadUrl) throw new Error('knowledgebase_upload_document returned no upload URL');
-    const put = await this.fetch(uploadUrl, { method: 'POST', body: bytes });
+    const form = new FormData();
+    for (const [name, value] of Object.entries(grant.fields || {})) {
+      form.append(name, String(value));
+    }
+    form.append('file', new Blob([bytes], { type: 'text/markdown' }), filename);
+    const put = await this.fetch(uploadUrl, { method: 'POST', body: form });
     if (!put.ok) throw new Error(`KB upload POST failed: HTTP ${put.status}`);
     return { id: grant.key, state: 'indexing' };
   }
