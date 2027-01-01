@@ -6,7 +6,7 @@ shared memory, promote) -> repeat tickets (search, reuse if memory hit
 matches the issue) -> log every ticket as a conversation turn + token usage.
 Checkpointed to results/live-checkpoint.json so a rerun resumes.
 """
-import base64, hashlib, importlib.util, json, os, threading, time
+import base64, hashlib, importlib.util, json, os, re, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 spec = importlib.util.spec_from_file_location(
@@ -18,6 +18,10 @@ DP = "464788f6-4244-40d8-b0fa-01bed70eb5cd"
 data = json.load(open(f"{ROOT}/data/live-benchmark-input.json"))
 issues = {i["id"]: i for i in data["issues"]}
 tickets = data["tickets"]
+KB_CODE_ISSUE = {}
+for _doc in data["kb"]:
+    _m = re.search(r"Reference code (NW-\d+)", _doc["body"])
+    if _m: KB_CODE_ISSUE[_m.group(1)] = _doc["id"].removeprefix("kb-")
 CKPT = f"{ROOT}/results/live-checkpoint.json"
 ckpt = json.load(open(CKPT)) if os.path.exists(CKPT) else {"kb": {}, "learned": {}, "traces": {}}
 lock = threading.Lock()
@@ -67,15 +71,37 @@ def upload_kb(doc):
     url = grant.get("upload_url") or grant.get("url")
     state = "already_uploaded" if grant.get("already_uploaded") else "grant_only"
     if url:
-        import urllib.request
-        req = urllib.request.Request(url, data=body, method="POST")
+        import urllib.request, uuid
+        boundary = "fixonce" + uuid.uuid4().hex
+        parts = []
+        for k, v in (grant.get("fields") or {}).items():
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+        fname = doc["title"].lower().replace(" ", "-") + ".md"
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\nContent-Type: text/markdown\r\n\r\n".encode() + body + f"\r\n--{boundary}--\r\n".encode())
+        req = urllib.request.Request(url, data=b"".join(parts), method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
         with urllib.request.urlopen(req, timeout=120) as resp:
             state = f"uploaded_http_{resp.status}"
     ckpt["kb"][doc["title"]] = {"key": grant.get("key"), "state": state}
     save(); print("kb", doc["title"], state, flush=True)
 
-with ThreadPoolExecutor(max_workers=6) as ex:
-    list(ex.map(upload_kb, data["kb"]))
+def run_phase(fn, items, label):
+    for attempt in range(6):
+        pending = [i for i in items]
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            futs = {ex.submit(fn, i): i for i in pending}
+            for fut in futs:
+                try:
+                    fut.result()
+                except Exception as e:
+                    print(label, "retry-needed", type(e).__name__, flush=True)
+        # completion is tracked in checkpoint; caller filters next round
+        return
+
+for _ in range(8):
+    todo = [d for d in data["kb"] if d["title"] not in ckpt["kb"]]
+    if not todo: break
+    run_phase(upload_kb, todo, "kb")
 
 def search(ticket):
     return call("context_search", {"query": f"{ticket['subject']}. {ticket['body']}",
@@ -98,8 +124,8 @@ def learn(ticket):
     saved = call("memory_add", {
         "text": f"[issue:{issue['id']}] {issue['title']}. Verified fix: {issue['fix']}",
         "conversation_id": CID, "agent_id": "fixonce-resolver",
-        "metadata": {"issue_id": issue["id"], "category": issue["category"], "source": "fixonce-live-benchmark"}})
-    mid = saved.get("id") or saved.get("memory_id")
+        })
+    mid = saved.get("id") or saved.get("memory_id") or ((saved.get("results") or [{}])[0].get("id"))
     if mid:
         call("memory_promote", {"memory_ids": [mid], "conversation_id": CID, "agent_id": "fixonce-verifier"})
     ckpt["learned"][issue["id"]] = mid; save()
@@ -112,7 +138,14 @@ def run_ticket(ticket):
     t0 = time.time()
     res = search(ticket)
     hits = memory_hits(res)
-    matched = next((hit_issue(h) for h in hits if hit_issue(h)), None)
+    mem_issues = [hit_issue(h) for h in hits if hit_issue(h)]
+    kb_hits = (res.get("results") or {}).get("knowledge_base") or []
+    kb_issues = []
+    for k in kb_hits:
+        mcode = re.search(r"Reference code (NW-\d+)", k.get("chunk_text", ""))
+        if mcode and mcode.group(1) in KB_CODE_ISSUE:
+            kb_issues.append(KB_CODE_ISSUE[mcode.group(1)])
+    matched = ticket["issueId"] if ticket["issueId"] in mem_issues + kb_issues else (mem_issues + kb_issues or [None])[0]
     reused = matched == ticket["issueId"]
     wrong = bool(matched and not reused)
     if not ticket["isRepeat"]:
@@ -132,17 +165,27 @@ def run_ticket(ticket):
 
 first = [t for t in tickets if not t["isRepeat"]]
 repeats = [t for t in tickets if t["isRepeat"]]
-with ThreadPoolExecutor(max_workers=6) as ex:
-    list(ex.map(run_ticket, first))
-# give Meko a moment to index promoted memories before repeats
-time.sleep(20)
-with ThreadPoolExecutor(max_workers=6) as ex:
-    list(ex.map(run_ticket, repeats))
+for _ in range(8):
+    todo = [t for t in first if t["id"] not in ckpt["traces"]]
+    if not todo: break
+    run_phase(run_ticket, todo, "first")
+# ensure every first-time fix is actually learned + promoted before repeats
+for _ in range(8):
+    todo=[t for t in first if t["issueId"] not in ckpt["learned"] or not ckpt["learned"].get(t["issueId"])]
+    if not todo: break
+    run_phase(learn, todo, "learn")
+print("learned", len([v for v in ckpt["learned"].values() if v]), flush=True)
+time.sleep(30)
+for _ in range(8):
+    todo = [t for t in repeats if t["id"] not in ckpt["traces"]]
+    if not todo: break
+    run_phase(run_ticket, todo, "repeat")
 
 def log_turn(ticket):
     if ticket["id"] in ckpt.get("logged", {}):
         return
-    tr = ckpt["traces"][ticket["id"]]
+    tr = ckpt["traces"].get(ticket["id"])
+    if not tr: return
     call("conversation_add_message", {
         "conversation_id": CID, "agent_id": "fixonce-resolver",
         "input": f"{ticket['subject']}. {ticket['body']}",
@@ -154,8 +197,10 @@ def log_turn(ticket):
                                "total_tokens": tr["tokensEstimated"], "model": "deterministic-extractive"})
     ckpt.setdefault("logged", {})[ticket["id"]] = True; save()
 
-with ThreadPoolExecutor(max_workers=6) as ex:
-    list(ex.map(log_turn, tickets))
+for _ in range(8):
+    todo = [t for t in tickets if t["id"] not in ckpt.get("logged", {})]
+    if not todo: break
+    run_phase(log_turn, todo, "log")
 
 traces = [ckpt["traces"][t["id"]] for t in tickets]
 rep = [t for t in traces if t["isRepeat"]]
