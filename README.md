@@ -44,17 +44,30 @@ human gate, watch repeats get resolved from memory, or run the full
 60-ticket benchmark. The first 15 tickets are first-time issues; the next 45
 are differently-worded repeats of the same 15 root causes.
 
-## Measured results (local adapter, synthetic data)
+## Measured results — LIVE on Meko Cloud (1 Jan 2027)
 
-60 tickets · 15 root causes · deterministic seed. Batch human gate is a
-simulated approval policy; tokens are chars/4 estimates; the offline
-resolver is deterministic/extractive. Full output: `results/metrics.md`.
+60 synthetic tickets · 15 root causes × 4 wordings · real Meko datapack
+(`fixonce`): 15 KB runbooks uploaded, 15 verified fixes learned and promoted
+to shared memory, every repeat resolved after one `context_search`. Batch
+human gate is a simulated approval policy; tokens are chars/4 estimates; the
+resolver is deterministic/extractive. Full output: `results/metrics-live.md`
+(local-adapter run: `results/metrics.md`, same headline numbers).
 
 | Metric | First-time (15) | Repeat (45) | Change |
 |---|---|---|---|
 | Avg agent steps | 7 | 5 | −28.6% |
 | Avg tokens (est.) | 290 | 164 | −43.5% |
-| Memory reuse rate | — | 100% (45/45) | 0 wrong-issue reuses |
+| Shared-context reuse rate | — | 100% (45/45) | 0 wrong-issue reuses |
+
+**What "shared-context reuse" means:** a repeat counts as reused when one
+`context_search` over the shared datapack surfaced the verified fix for that
+root cause from **either** promoted memory **or** the KB runbook — that is the
+design (one search across memory + KB + conversations, verifier confirms the
+match). Honest finding: **memory-only top-hit reuse was poor** (5/43 in an
+earlier live run; memory search often ranked an unrelated promoted fix
+first), while **KB hybrid search ranked the correct runbook first** in every
+probe and drove the reuse above. We do not claim memory-only 100%; improving
+memory ranking is the top roadmap item.
 
 ## Wiring real Meko (config-only)
 
@@ -68,17 +81,21 @@ npm start
 Same agent code; the adapter speaks MCP `tools/call` to
 `https://mcp.mekodata.ai/mcp`. Free-tier budget: one benchmark run uses
 1 datapack, 60 context searches, 60 conversation turns, 15 memory adds —
-inside the smallest stated free limits (5 / 1,000 / 500 / 5,000). Free
-allowances are one-time and don't renew, so iterate locally and spend live
-runs deliberately.
+well inside the free-tier caps on the account used (10 datapacks, 1,000
+conversation turns, 1,000 memory searches, 10,000 memory adds, renewing
+monthly). Iterate locally anyway; spend live runs deliberately.
 
 ## Status (honest)
 
-- ✅ Working offline end-to-end: agents, human gate, traces, metrics, UI, tests.
-- ⏳ Meko account/datapack wiring pending — adapter is written against the
-  public Meko docs and unit-tested for request shape, but not yet run live.
-  First live run must verify response field shapes (see ARCHITECTURE.md).
-- ⏳ Not yet: public GitHub repo, hosted demo link, demo video, presentation.
+- ✅ Working end-to-end offline: agents, human gate, traces, metrics, UI, 8/8 tests.
+- ✅ Run live on Meko Cloud (free tier): datapack `fixonce`, 15 runbooks
+  uploaded via the S3 presigned multipart flow, 15 fixes learned + promoted,
+  60-ticket benchmark completed 1 Jan 2027 (see results above). Live-verified
+  quirks are baked into the adapter: most tools require `conversation_id`,
+  `memory_add` returns the id at `results[0].id`, KB upload is a presigned
+  multipart POST (fields first, file last; raw-body POST returns HTTP 412).
+- ✅ Public repo: https://github.com/adenragilnasrulloh/fixonce-contextcon
+- ⏳ Not yet: hosted demo link, demo video, presentation upload.
 - The resolver's model plug point (`{ model }` in `resolveTicket`) is where
   an LLM generates fix text; the default extractive resolver keeps the demo
   free and reproducible.
