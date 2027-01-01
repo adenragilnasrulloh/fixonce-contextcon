@@ -41,7 +41,7 @@ function state() {
   };
 }
 
-const server = createServer(async (req, res) => {
+export const handler = async (req, res) => {
   const json = (code, obj) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(obj));
@@ -86,9 +86,12 @@ const server = createServer(async (req, res) => {
   } catch (err) {
     json(500, { error: String(err.message || err) });
   }
-});
+};
 
-const port = process.env.PORT || 4173;
-server.listen(port, () => {
-  console.log(`FixOnce demo (${context.kind} context) at http://localhost:${port}`);
-});
+if (process.env.VERCEL !== '1') {
+  const port = process.env.PORT || 4173;
+  createServer(handler).listen(port, () => {
+    console.log(`FixOnce demo (${context.kind} context) at http://localhost:${port}`);
+  });
+}
+export default handler;
